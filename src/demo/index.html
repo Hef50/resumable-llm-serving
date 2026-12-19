@@ -1,0 +1,514 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Resumable serving demo</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f6f3;
+    --panel: #ffffff;
+    --text: #1d1d1b;
+    --muted: #6b6b66;
+    --line: #dcdcd6;
+    --accent: #1f5fbf;
+    --accent-text: #ffffff;
+    --ok: #1c7c3c;
+    --bad: #b3261e;
+    --mark-bg: #fff1c2;
+    --mark-text: #5c4300;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161614;
+      --panel: #1f1f1d;
+      --text: #ecece8;
+      --muted: #a0a09a;
+      --line: #3a3a36;
+      --accent: #8ab4f8;
+      --accent-text: #10203a;
+      --ok: #6fcf8a;
+      --bad: #f2867f;
+      --mark-bg: #4a3c0c;
+      --mark-text: #ffe08a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main {
+    max-width: 1100px;
+    margin: 0 auto;
+    padding: 24px 16px 48px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 340px;
+    gap: 24px;
+    align-items: start;
+  }
+  @media (max-width: 800px) {
+    main { grid-template-columns: minmax(0, 1fr); }
+  }
+  header { grid-column: 1 / -1; }
+  h1 { font-size: 1.4rem; margin: 0 0 4px; }
+  h2 { font-size: 1rem; margin: 0 0 12px; }
+  p { margin: 0 0 8px; }
+  .muted { color: var(--muted); font-size: 0.9rem; }
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 16px;
+  }
+  aside.panel { position: sticky; top: 16px; }
+  form { display: flex; gap: 8px; margin-bottom: 16px; }
+  input[type=text] {
+    flex: 1;
+    min-width: 0;
+    padding: 8px 10px;
+    font: inherit;
+    color: inherit;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+  }
+  button {
+    font: inherit;
+    padding: 8px 14px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--bg);
+    color: inherit;
+    cursor: pointer;
+  }
+  button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+  button:disabled { opacity: 0.45; cursor: default; }
+  details { margin-bottom: 16px; }
+  summary { cursor: pointer; }
+  pre.doc {
+    white-space: pre-wrap;
+    font: inherit;
+    font-size: 0.9rem;
+    max-height: 260px;
+    overflow: auto;
+    margin: 8px 0 0;
+    padding: 12px;
+    background: var(--bg);
+    border-radius: 6px;
+  }
+  .turn { border-top: 1px solid var(--line); padding: 14px 0 6px; }
+  .turn .q { font-weight: 600; }
+  .turn .a { min-height: 1.5em; overflow-wrap: anywhere; }
+  .mark {
+    display: inline-block;
+    margin: 0 4px;
+    padding: 0 6px;
+    border-radius: 4px;
+    font-size: 0.8rem;
+    background: var(--mark-bg);
+    color: var(--mark-text);
+  }
+  .meta, .note { font-size: 0.85rem; color: var(--muted); }
+  .note {
+    margin: 6px 0;
+    padding: 6px 10px;
+    border-left: 3px solid var(--mark-text);
+    background: var(--mark-bg);
+    color: var(--mark-text);
+    border-radius: 0 4px 4px 0;
+  }
+  .ok { color: var(--ok); }
+  .bad { color: var(--bad); font-weight: 600; }
+  .worker {
+    display: grid;
+    grid-template-columns: 1fr auto auto;
+    gap: 2px 8px;
+    align-items: center;
+    padding: 10px 0;
+    border-top: 1px solid var(--line);
+  }
+  .worker .name { font-weight: 600; margin-right: 6px; }
+  .worker .state::before {
+    content: "";
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    margin-right: 6px;
+    background: var(--bad);
+  }
+  .worker.alive .state::before { background: var(--ok); }
+  .worker.unknown .state::before { background: var(--muted); }
+  .worker .detail { grid-column: 1 / -1; font-size: 0.85rem; color: var(--muted); }
+  .worker .serving { color: var(--mark-text); background: var(--mark-bg); padding: 0 6px; border-radius: 4px; }
+  .worker button { padding: 4px 10px; font-size: 0.85rem; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Resumable serving demo</h1>
+    <p class="muted" id="intro">
+      Ask about the document. The answer comes from a mock model, so it is a fixed series of made-up
+      words for each question. Kill the worker that is serving the answer: the router gives the request
+      to another worker and the answer continues at the next word, with nothing repeated or missing.
+    </p>
+  </header>
+
+  <section class="panel">
+    <details>
+      <summary>The shared document <span class="muted" id="doc-size"></span></summary>
+      <pre class="doc" id="doc"></pre>
+    </details>
+    <form id="ask">
+      <input type="text" id="question" autocomplete="off" value="What happened in the winter of the great fog?">
+      <button class="primary" id="send">Ask</button>
+    </form>
+    <div id="turns"></div>
+  </section>
+
+  <aside class="panel">
+    <h2>Cluster</h2>
+    <p class="muted" id="cluster-summary">Loading status.</p>
+    <div id="workers"></div>
+    <p class="muted" id="cache-nodes"></p>
+    <div id="cache-rows"></div>
+  </aside>
+</main>
+
+<script>
+"use strict";
+
+// With GPT-2 the answer is real text, so the intro says so.
+fetch("/api/info").then(r => r.json()).then(info => {
+  if (info.model === "gpt2") {
+    document.getElementById("intro").textContent = "Ask about the document. GPT-2 answers, token by " +
+      "token. Kill the worker that is serving the answer: the router gives the request to another worker, " +
+      "which loads the document from the cache, and the answer continues at the next token, with nothing " +
+      "repeated or missing.";
+  }
+}).catch(() => {});
+
+const POLL_MS = 500;
+// A gap between two words longer than this counts as a pause in the answer.
+const STALL_MS = 700;
+// A pause that ended this recently belongs to a failover the status shows only now.
+const RECENT_MS = 1500;
+// How long a Kill or Restart button stays disabled while the router catches up.
+const PENDING_MS = 3000;
+
+const $ = (id) => document.getElementById(id);
+
+// The answer being streamed, or null. One question at a time.
+let cur = null;
+// The latest answers, newest first: their cache lines keep updating after they end,
+// because a worker's trace reaches the gateway a moment after its tokens.
+const recent = [];
+// Worker rows by id, and the buttons waiting for the router to notice a change.
+const rows = new Map();
+const pending = new Map();
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+// ---- asking ----
+
+$("ask").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  const q = $("question").value.trim();
+  if (q && !cur) ask(q);
+});
+
+function ask(question) {
+  const req = "q-" + Math.random().toString(36).slice(2, 10);
+  const turn = el("div", "turn");
+  const answer = el("p", "a");
+  const notes = el("div");
+  const cache = el("p", "meta");
+  const meta = el("p", "meta");
+  turn.append(el("p", "q", question), answer, notes, cache, meta);
+  $("turns").prepend(turn);
+
+  cur = {
+    req, answer, notes, cache, meta,
+    askedAt: performance.now(),
+    ttft: null,       // ms from Ask to the first word
+    last: 0,          // index of the last word shown
+    problems: [],     // out-of-order indices; stays empty if the stream is correct
+    lastAt: performance.now(),
+    stall: null,      // the latest long gap between two words: {after, ms, node, at}
+    worker: "",       // the worker and epoch last seen in /api/status
+    epoch: null,
+    change: null,     // a failover not yet written as a note: {from, to, epoch}
+    state: "waiting for the first word",
+  };
+  $("send").disabled = true;
+  recent.unshift(cur);
+  recent.length = Math.min(recent.length, 3);
+
+  // EventSource reconnects by itself and sends Last-Event-ID, so a dropped
+  // connection continues after the last word received.
+  const es = new EventSource("/chat?req=" + encodeURIComponent(req) + "&q=" + encodeURIComponent(question));
+  cur.es = es;
+  es.onmessage = (ev) => onWord(JSON.parse(ev.data));
+  es.addEventListener("reject", (ev) => finish("rejected by the router: " + JSON.parse(ev.data).detail, true));
+  es.onerror = () => {
+    if (!cur) return;
+    if (es.readyState === EventSource.CLOSED) {
+      finish("the stream failed; is the gateway running?", true);
+    } else {
+      cur.state = "connection lost, reconnecting";
+      renderMeta();
+    }
+  };
+  renderMeta();
+}
+
+function onWord(tok) {
+  const c = cur;
+  if (!c) return;
+  const now = performance.now();
+  const gap = now - c.lastAt;
+  if (tok.idx !== c.last + 1) c.problems.push("got word " + tok.idx + " after word " + c.last);
+  if (c.ttft === null) c.ttft = now - c.askedAt;
+
+  // GPT-2 tokens carry their own spacing (raw); the mock's are whole words.
+  const node = el("span", null, tok.word ? (tok.raw ? tok.word : tok.word + " ") : "");
+  c.answer.append(node);
+  if (c.last > 0 && gap > STALL_MS) c.stall = { after: c.last, ms: gap, node, at: now };
+  if (c.change && c.change.to) {
+    // The status showed the new worker first, so this is the first word from it.
+    if (!recentStall(c)) c.stall = { after: c.last, ms: gap, node, at: now };
+    noteFailover(c);
+  }
+
+  c.last = tok.idx;
+  c.lastAt = now;
+  c.state = "streaming";
+  if (tok.final) finish(tok.word ? "done (reached the length limit)" : "done (the model ended the answer)", false);
+  else renderMeta();
+}
+
+function finish(state, failed) {
+  const c = cur;
+  c.es.close();
+  c.state = state;
+  c.failed = failed;
+  renderMeta();
+  cur = null;
+  $("send").disabled = false;
+}
+
+function renderMeta() {
+  const c = cur;
+  c.meta.textContent = "";
+  const parts = ["request " + c.req, c.state];
+  if (c.ttft !== null) parts.push("first word after " + seconds(c.ttft));
+  if (c.worker) parts.push("worker " + c.worker + ", epoch " + c.epoch);
+  c.meta.append(el("span", c.failed ? "bad" : null, parts.join(" · ")), " · ");
+  if (c.problems.length) {
+    c.meta.append(el("span", "bad", "ORDER ERROR: " + c.problems.join("; ")));
+  } else if (c.last > 0) {
+    c.meta.append(el("span", "ok", "indices 1 to " + c.last + " in order, none repeated or missing"));
+  } else {
+    c.meta.append("no words yet");
+  }
+}
+
+function seconds(ms) {
+  return ms < 1000 ? Math.round(ms) + " ms" : (ms / 1000).toFixed(1) + " s";
+}
+
+// Shows how each worker that served the answer built its context: the first one
+// when the request started, the later ones when they took over.
+function renderCache(c, resumes) {
+  c.cache.textContent = "";
+  (resumes || []).forEach((r, i) => {
+    if (i > 0) c.cache.append(el("br"));
+    const who = i === 0 ? r.worker + " started" : r.worker + " took over (epoch " + r.epoch + ")";
+    const text = r.loaded > 0
+      ? who + ": loaded " + r.loaded + " of " + r.context + " tokens from the cache in " + seconds(r.fetch_ms) +
+        ", recomputed " + r.reprefill
+      : who + ": nothing in the cache, computed all " + r.context + " tokens";
+    c.cache.append(el("span", r.loaded > 0 ? "ok" : null, text));
+  });
+}
+
+// ---- failover notes ----
+
+// Called on every status poll with the current request's row. The router raises
+// the epoch when it declares the request's worker dead, then assigns another worker
+// (at once if one has a free slot).
+function trackRequest(r) {
+  const c = cur;
+  if (c.epoch !== null && r.epoch !== c.epoch && !c.change) c.change = { from: c.worker };
+  c.epoch = r.epoch;
+  c.worker = r.worker; // "" while the request waits for a free slot
+  if (c.change) {
+    c.state = "paused: " + (c.change.from || "the worker") + " stopped, " +
+      (r.worker ? r.worker + " is taking over" : "waiting for another worker");
+    if (r.worker) {
+      c.change.to = r.worker;
+      c.change.epoch = r.epoch;
+      if (recentStall(c)) noteFailover(c); // the answer continued before this poll
+    }
+  }
+  renderMeta();
+}
+
+function recentStall(c) {
+  return c.stall !== null && performance.now() - c.stall.at < RECENT_MS;
+}
+
+// Marks the place in the answer where the new worker took over and says what
+// happened.
+function noteFailover(c) {
+  const ch = c.change, st = c.stall;
+  c.change = null;
+  c.stall = null;
+  c.state = "streaming";
+  st.node.before(el("span", "mark", "continued on " + ch.to));
+  const where = st.after === 0 ? "Before the first word" : "After word " + st.after;
+  const pause = st.ms > STALL_MS ? ", a pause of " + (st.ms / 1000).toFixed(1) + " s" : "";
+  c.notes.append(el("p", "note",
+    where + pause + ": " + (ch.from || "the worker") + " stopped. The router gave the request to " + ch.to +
+    " (epoch " + ch.epoch + ") and the answer continued at word " + (st.after + 1) + "."));
+}
+
+// ---- status panel ----
+
+async function poll() {
+  try {
+    const resp = await fetch("/api/status");
+    const st = await resp.json();
+    if (!resp.ok) throw new Error(st.error || resp.statusText);
+    for (const c of recent) {
+      const r = st.requests.find((x) => x.req === c.req);
+      if (r) renderCache(c, r.resumes);
+    }
+    if (cur) {
+      const r = st.requests.find((x) => x.req === cur.req);
+      if (r) trackRequest(r);
+      if (cur.state === "streaming" && performance.now() - cur.lastAt > STALL_MS) {
+        cur.state = "paused, waiting for the next word";
+        renderMeta();
+      }
+    }
+    renderStatus(st);
+  } catch (e) {
+    $("cluster-summary").textContent = "Status unavailable: " + e.message;
+  }
+}
+
+function renderStatus(st) {
+  const alive = st.workers.filter((w) => w.alive).length;
+  const running = st.requests.filter((r) => !r.done).length;
+  $("cluster-summary").textContent = st.router
+    ? alive + " of " + st.workers.length + " workers alive · " + running + " running, " + st.queued + " queued"
+    : "The router runs in another process, so worker state is not shown.";
+
+  const seen = new Set();
+  for (const w of st.workers) {
+    seen.add("workers/" + w.id);
+    const key = "workers/" + w.id;
+    let row = rows.get(key);
+    if (!row) {
+      row = makeRow(w.id, "workers");
+      rows.set(key, row);
+      $("workers").append(row.root);
+    }
+    const p = pending.get(key);
+    if (p && (p.alive !== w.alive || performance.now() > p.until)) pending.delete(key);
+    const busy = pending.has(key);
+
+    row.root.className = "worker " + (!st.router ? "unknown" : w.alive ? "alive" : "dead");
+    row.state.textContent = !st.router ? "unknown" : w.alive ? "alive" : "dead";
+    row.kill.hidden = row.restart.hidden = !w.managed;
+    row.kill.disabled = busy || (st.router && !w.alive);
+    row.restart.disabled = busy || (st.router && w.alive);
+
+    row.detail.textContent = "";
+    if (st.router) row.detail.append(w.active + " of " + w.slots + " slots in use");
+    if (cur && cur.worker === w.id && w.alive) {
+      row.detail.append(" ", el("span", "serving", "serving this answer, epoch " + cur.epoch));
+    }
+  }
+  for (const [key, row] of rows) {
+    if (key.startsWith("workers/") && !seen.has(key)) {
+      row.root.remove();
+      rows.delete(key);
+    }
+  }
+
+  $("cache-nodes").textContent = st.cache_nodes.length
+    ? st.cache_nodes.filter((n) => n.up).length + " of " + st.cache_nodes.length + " cache nodes up"
+    : "";
+  for (const n of st.cache_nodes) {
+    const key = "cache/" + n.id;
+    let row = rows.get(key);
+    if (!row) {
+      row = makeRow(n.id, "cache");
+      rows.set(key, row);
+      $("cache-rows").append(row.root);
+    }
+    const p = pending.get(key);
+    if (p && (p.alive !== n.up || performance.now() > p.until)) pending.delete(key);
+    const busy = pending.has(key);
+    row.root.className = "worker " + (n.up ? "alive" : "dead");
+    row.state.textContent = n.up ? "up" : "down";
+    row.kill.hidden = row.restart.hidden = !n.managed;
+    row.kill.disabled = busy || !n.up;
+    row.restart.disabled = busy || n.up;
+    row.detail.textContent = n.up ? "" : "a restart brings it back empty";
+  }
+}
+
+// kind is "workers" or "cache": the path of the node's kill and restart endpoints.
+function makeRow(id, kind) {
+  const root = el("div", "worker");
+  const state = el("span", "state");
+  const kill = el("button", null, "Kill");
+  const restart = el("button", null, "Restart");
+  const detail = el("div", "detail");
+  const name = el("div");
+  name.append(el("span", "name", id + " "), state);
+  root.append(name, kill, restart, detail);
+  kill.addEventListener("click", () => act(kind, id, "kill", true));
+  restart.addEventListener("click", () => act(kind, id, "restart", false));
+  return { root, state, kill, restart, detail };
+}
+
+// Sends kill or restart. The buttons stay disabled until the status shows the
+// change (the router needs up to a second to declare a worker dead).
+async function act(kind, id, action, wasAlive) {
+  const key = kind + "/" + id;
+  pending.set(key, { alive: wasAlive, until: performance.now() + PENDING_MS });
+  const row = rows.get(key);
+  row.kill.disabled = row.restart.disabled = true;
+  try {
+    const resp = await fetch("/api/" + kind + "/" + encodeURIComponent(id) + "/" + action, { method: "POST" });
+    if (!resp.ok) pending.delete(key);
+  } catch (e) {
+    pending.delete(key);
+  }
+}
+
+// ---- start ----
+
+fetch("/document.txt").then((r) => r.text()).then((text) => {
+  $("doc").textContent = text;
+  $("doc-size").textContent = "(" + text.trim().split(/\s+/).length + " words, the prefix of every prompt)";
+});
+poll();
+setInterval(poll, POLL_MS);
+</script>
+</body>
+</html>

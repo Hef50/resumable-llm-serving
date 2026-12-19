@@ -1,0 +1,6 @@
+# Binaries built by the README's commands (go build -o ../bin/ ./cmd/...)
+/bin/
+# Local GPT-2 environment and model downloads
+/.venv*/
+/.hf-cache/
+__pycache__/

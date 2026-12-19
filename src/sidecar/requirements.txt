@@ -1,0 +1,6 @@
+# GPT-2 sidecar dependencies (CPU), pinned to the versions spike_kv_roundtrip.py passed
+# with, so every worker runs identical software (plan §3 item 7). Install the CPU build:
+#   pip install -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu
+# transformers 5.x warns that past_key_values goes away in 5.40; the pin keeps it working.
+torch==2.15.0
+transformers==5.24.0
